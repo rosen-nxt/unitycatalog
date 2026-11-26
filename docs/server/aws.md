@@ -153,6 +153,39 @@ bin/uc schema create --catalog my_cat2 --name my_schema --storage_root s3://my-b
 
 # Migration of existing per-bucket credential configuration
 
+## S3-compatible scoped STS
+
+S3-compatible deployments can configure an explicit STS issuer per bucket. The issuer must enforce
+the supplied session policy, privileges, and expiration; accepting an STS request alone does not
+prove this. Configure all of the following indexed properties together:
+
+* `s3.bucketPath.0`: the S3 bucket root, such as `s3://my-bucket`.
+* `s3.region.0`: the region used for S3 and STS requests.
+* `s3.credentialMode.0`: `scoped-sts`.
+* `s3.endpoint.0` and `s3.stsEndpoint.0`: explicit HTTP(S) endpoints for storage and STS,
+  respectively. Use TLS outside an isolated test environment.
+* `s3.pathStyleAccess.0`: `true` or `false`, as required by the storage endpoint.
+* `s3.accessKey.0` and `s3.secretKey.0`: the server's source credentials, supplied through a
+  protected deployment secret. `s3.sessionToken.0` is optional for temporary source credentials.
+
+Register a real storage role through a storage credential and an authorized external location as
+described above. The server uses the per-bucket STS endpoint and source credentials to assume that
+role; it passes a policy for the requested path and privileges and requests a one-hour session.
+The returned expiry must be in the future and within the requested duration plus one minute of clock
+skew. Source keys are not returned to clients. A bucket without a matching S3-compatible
+configuration continues to use the normal AWS master-role flow.
+
+Direct vending of the legacy fixed `s3.accessKey`, `s3.secretKey`, and `s3.sessionToken` combination
+is no longer supported. Migrate such deployments to a scoped STS issuer before upgrading; the
+server cannot add real path restrictions or expiry to fixed keys. Existing AWS STS role assumption
+is unchanged.
+
+**Production readiness requires independent verification and security review.** For example,
+SeaweedFS 4.40's STS handler checks a role's principal trust but does not read the AWS external ID.
+Do not assume it provides AWS's confused-deputy protection. Verify tenant isolation and trust
+boundaries, scoped read/write and sibling-prefix denial, and expired-credential denial for the
+actual backend and configuration before using it in production.
+
 For a server with old credentials configured in the `server.properties` file that are used for accessing S3 buckets directly, without creating a storage credential according to this doc, they are recommended to be migrated. These old configurations may look like this:
 
 ```ini

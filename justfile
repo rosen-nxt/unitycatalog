@@ -30,6 +30,10 @@ chart-test:
     helm lint helm
     bun test helm/tests
 
+# Open k9s against the dedicated local kind cluster.
+k9s:
+    k9s --kubeconfig "${XDG_STATE_HOME:-$HOME/.local/state}/unitycatalog-kind/kubeconfig" --context kind-unitycatalog-local
+
 ui-start:
     cd ui && bun run start
 

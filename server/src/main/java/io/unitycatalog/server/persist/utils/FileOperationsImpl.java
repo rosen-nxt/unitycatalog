@@ -8,6 +8,7 @@ import io.unitycatalog.server.model.GcpOauthToken;
 import io.unitycatalog.server.model.TemporaryCredentials;
 import io.unitycatalog.server.service.credential.CredentialContext;
 import io.unitycatalog.server.service.credential.StorageCredentialVendor;
+import io.unitycatalog.server.service.credential.aws.S3StorageConfig;
 import io.unitycatalog.server.service.credential.azure.ADLSLocationUtils;
 import io.unitycatalog.server.utils.CooperativeDeadline;
 import io.unitycatalog.server.utils.NormalizedURL;
@@ -50,6 +51,7 @@ public class FileOperationsImpl implements FileOperations {
   // Per-bucket S3 region: seeded from the configured s3.region.N, then filled by HeadBucket
   // discovery for buckets that have none configured. A discovered region is cached for reuse.
   private final Map<NormalizedURL, String> s3BucketRegionMap;
+  private final Map<NormalizedURL, S3StorageConfig> s3BucketConfigs;
   private final Supplier<S3ClientBuilder> s3ClientBuilderSupplier;
 
   public FileOperationsImpl(
@@ -70,14 +72,13 @@ public class FileOperationsImpl implements FileOperations {
     this.storageCredentialVendor = storageCredentialVendor;
     this.s3ClientBuilderSupplier = s3ClientBuilderSupplier;
     this.s3BucketRegionMap = new ConcurrentHashMap<>();
-    serverProperties
-        .getS3Configurations()
-        .forEach(
-            (bucket, config) -> {
-              if (config.getRegion() != null) {
-                s3BucketRegionMap.put(bucket, config.getRegion());
-              }
-            });
+    this.s3BucketConfigs = serverProperties.getS3Configurations();
+    s3BucketConfigs.forEach(
+        (bucket, config) -> {
+          if (config.getRegion() != null) {
+            s3BucketRegionMap.put(bucket, config.getRegion());
+          }
+        });
   }
 
   // TODO: Cache fileIOs
@@ -203,8 +204,20 @@ public class FileOperationsImpl implements FileOperations {
     Map<String, String> config = new HashMap<>();
     config.put(S3FileIOProperties.ACCESS_KEY_ID, awsCredentials.getAccessKeyId());
     config.put(S3FileIOProperties.SECRET_ACCESS_KEY, awsCredentials.getSecretAccessKey());
-    config.put(S3FileIOProperties.SESSION_TOKEN, awsCredentials.getSessionToken());
+    if (awsCredentials.getSessionToken() != null && !awsCredentials.getSessionToken().isEmpty()) {
+      config.put(S3FileIOProperties.SESSION_TOKEN, awsCredentials.getSessionToken());
+    }
     config.put(AwsClientProperties.CLIENT_REGION, s3Region);
+    S3StorageConfig storageConfig = s3BucketConfigs.get(storageBase);
+    if (storageConfig != null) {
+      if (storageConfig.getEndpoint() != null) {
+        config.put(S3FileIOProperties.ENDPOINT, storageConfig.getEndpoint());
+      }
+      if (storageConfig.getPathStyleAccess() != null) {
+        config.put(
+            S3FileIOProperties.PATH_STYLE_ACCESS, storageConfig.getPathStyleAccess().toString());
+      }
+    }
     if (expirationTime != null) {
       // Without this, an Iceberg client cannot tell when the session it was handed dies, so it
       // neither renews ahead of the expiry nor treats the credential as expiring at all.

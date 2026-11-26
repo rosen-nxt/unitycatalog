@@ -121,6 +121,9 @@ public abstract class BaseCRUDTestWithMockCredentials extends BaseCRUDTest {
     serverProperties.put("s3.accessKey.0", S3_ACCESS_KEY);
     serverProperties.put("s3.secretKey.0", S3_SECRET_KEY);
     serverProperties.put("s3.sessionToken.0", S3_SESSION_TOKEN);
+    serverProperties.put(
+        "s3.credentialGenerator.0",
+        "io.unitycatalog.server.service.credential.aws.TestingAwsCredentialGenerator");
     // Per-bucket region completes the S3 config; getFileIOConfig (the Iceberg FileIO path) requires
     // it, while the Delta/temporary-credential paths vend credentials without it.
     serverProperties.put("s3.region.0", TestUtils.TEST_AWS_REGION);

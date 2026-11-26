@@ -434,25 +434,116 @@ public class ServerProperties {
       String secretKey = getProperty("s3.secretKey." + i);
       String sessionToken = getProperty("s3.sessionToken." + i);
       String credentialGenerator = getProperty("s3.credentialGenerator." + i);
-      if ((bucketPath == null || region == null || awsRoleArn == null)
+      String endpoint = getProperty("s3.endpoint." + i);
+      String pathStyleAccess = getProperty("s3.pathStyleAccess." + i);
+      String credentialMode = getProperty("s3.credentialMode." + i);
+      String stsEndpoint = getProperty("s3.stsEndpoint." + i);
+      if (credentialMode != null) {
+        if (!credentialMode.equals("scoped-sts")
+            || bucketPath == null
+            || bucketPath.isBlank()
+            || region == null
+            || region.isBlank()
+            || endpoint == null
+            || stsEndpoint == null
+            || accessKey == null
+            || accessKey.isBlank()
+            || secretKey == null
+            || secretKey.isBlank()
+            || credentialGenerator != null) {
+          throw new BaseException(
+              ErrorCode.INVALID_ARGUMENT, "Invalid scoped STS configuration for S3.");
+        }
+        validateS3Endpoint(stsEndpoint);
+        NormalizedURL configuredBucket = NormalizedURL.from(bucketPath);
+        if (UriScheme.fromURI(configuredBucket.toUri()) != UriScheme.S3
+            || !configuredBucket.isCloudStorageRoot()
+            || configuredBucket.toUri().getHost() == null) {
+          throw new BaseException(
+              ErrorCode.INVALID_ARGUMENT, "Scoped STS requires an S3 bucket root.");
+        }
+      } else if (stsEndpoint != null) {
+        throw new BaseException(
+            ErrorCode.INVALID_ARGUMENT, "S3 STS endpoint requires scoped-sts credential mode.");
+      } else if (endpoint != null) {
+        throw new BaseException(
+            ErrorCode.INVALID_ARGUMENT, "S3 endpoint requires scoped-sts credential mode.");
+      }
+      if (credentialMode == null
+          && (bucketPath == null || region == null || awsRoleArn == null)
           && (accessKey == null || secretKey == null || sessionToken == null)) {
+        if (endpoint != null || pathStyleAccess != null) {
+          throw new BaseException(
+              ErrorCode.INVALID_ARGUMENT, "Incomplete S3 endpoint configuration.");
+        }
         break;
+      }
+      if (endpoint != null) {
+        validateS3Endpoint(endpoint);
+        if (region == null || region.isBlank()) {
+          throw new BaseException(
+              ErrorCode.INVALID_ARGUMENT, "An S3 endpoint requires a configured region.");
+        }
+      }
+      if (pathStyleAccess != null
+          && !pathStyleAccess.equalsIgnoreCase("true")
+          && !pathStyleAccess.equalsIgnoreCase("false")) {
+        throw new BaseException(ErrorCode.INVALID_ARGUMENT, "Invalid S3 pathStyleAccess.");
       }
       S3StorageConfig s3StorageConfig =
           S3StorageConfig.builder()
               .bucketPath(bucketPath)
               .region(region)
+              .endpoint(endpoint)
+              .pathStyleAccess(pathStyleAccess == null ? null : Boolean.valueOf(pathStyleAccess))
+              .credentialMode(credentialMode)
+              .stsEndpoint(stsEndpoint)
               .awsRoleArn(awsRoleArn)
               .accessKey(accessKey)
               .secretKey(secretKey)
               .sessionToken(sessionToken)
               .credentialGenerator(credentialGenerator)
               .build();
-      s3BucketConfigMap.put(NormalizedURL.from(bucketPath), s3StorageConfig);
+      if (s3BucketConfigMap.putIfAbsent(NormalizedURL.from(bucketPath), s3StorageConfig) != null) {
+        throw new BaseException(ErrorCode.INVALID_ARGUMENT, "Duplicate S3 bucket configuration.");
+      }
       i++;
     }
 
+    Set<String> keys = new HashSet<>(properties.stringPropertyNames());
+    keys.addAll(System.getProperties().stringPropertyNames());
+    keys.addAll(System.getenv().keySet());
+    for (String key : keys) {
+      if (key.matches("s3\\.(credentialMode|endpoint|stsEndpoint|pathStyleAccess)\\.[0-9]+")) {
+        try {
+          if (Integer.parseInt(key.substring(key.lastIndexOf('.') + 1)) >= i) {
+            throw new BaseException(
+                ErrorCode.INVALID_ARGUMENT,
+                "S3 configuration indices must be contiguous from zero.");
+          }
+        } catch (NumberFormatException e) {
+          throw new BaseException(ErrorCode.INVALID_ARGUMENT, "Invalid S3 configuration index.");
+        }
+      }
+    }
+
     return s3BucketConfigMap;
+  }
+
+  private static void validateS3Endpoint(String endpoint) {
+    try {
+      URI uri = URI.create(endpoint);
+      if (("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+          && uri.getHost() != null
+          && uri.getUserInfo() == null
+          && uri.getQuery() == null
+          && uri.getFragment() == null) {
+        return;
+      }
+    } catch (IllegalArgumentException ignored) {
+      // Do not include an endpoint that may contain credentials in the error message.
+    }
+    throw new BaseException(ErrorCode.INVALID_ARGUMENT, "Invalid S3 endpoint URL.");
   }
 
   public Map<NormalizedURL, GcsStorageConfig> getGcsConfigurations() {

@@ -106,6 +106,9 @@ class RepositoriesTest {
     properties.setProperty("s3.accessKey.0", "AK");
     properties.setProperty("s3.secretKey.0", "SK");
     properties.setProperty("s3.sessionToken.0", "TK");
+    properties.setProperty(
+        "s3.credentialGenerator.0",
+        "io.unitycatalog.server.service.credential.aws.TestingAwsCredentialGenerator");
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
 
     CloudCredentialVendor vendor =

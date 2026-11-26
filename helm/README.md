@@ -91,6 +91,22 @@ network prerequisites and paired immutable server/chart migration and rollback.
 Do not enable these values on an older client-secret-only release or alter the
 current production release in place.
 
+### S3-compatible scoped STS
+
+Set `storage.credentials.s3[].credentialMode: scoped-sts` with explicit `endpoint`,
+`stsEndpoint`, `bucketPath`, and `region`; set `pathStyleAccess` to a boolean if needed.
+`credentialsSecretName` references a Secret containing `accessKey` and `secretKey`.
+For temporary source credentials, `sessionTokenSecretKey` names a key in that same Secret.
+The chart passes Secret references to the init container, never inline credential values.
+The registered storage credential must reference a real role and the external location must
+authorize managed storage; no placeholder role or token is needed.
+
+The issuer must actually enforce requested scope and expiry. SeaweedFS 4.40 does not read
+the AWS external ID, so a separate tenant trust boundary and explicit security review are
+required. See `docs/server/aws.md` for the compatibility break, verification requirements,
+and production limitations. Use TLS outside an isolated local test. Do not enable these
+values on an older release.
+
 ## Values
 
 <table>
@@ -1241,6 +1257,22 @@ s3:
 Credential secret must contain the following keys:
 - `accessKey`: AWS access key
 - `secretKey`: AWS secret key
+
+For an S3-compatible scoped STS issuer:
+```yaml
+- bucketPath: s3://my-compatible-bucket
+  region: us-east-1
+  credentialMode: scoped-sts
+  endpoint: https://s3.example.test
+  stsEndpoint: https://sts.example.test
+  pathStyleAccess: true
+  credentialsSecretName: source-credentials
+  # Optional: a key in the same Secret holding a source session token.
+  # sessionTokenSecretKey: sessionToken
+```
+Both endpoints are required in scoped-sts mode. The server uses these source
+keys only to request scoped, expiring credentials; it does not vend them.
+Production requires backend scope/expiry verification and security review.
 </td>
 		</tr>
 		<tr>

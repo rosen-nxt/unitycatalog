@@ -239,6 +239,12 @@ public class FileOperationsTest {
     props.setProperty("s3.bucketPath.0", "s3://my-bucket");
     props.setProperty("s3.region.0", "us-west-2");
     props.setProperty("s3.awsRoleArn.0", "arn:aws:iam::123456789012:role/test");
+    props.setProperty("s3.endpoint.0", "https://s3.example.test:9000");
+    props.setProperty("s3.stsEndpoint.0", "https://sts.example.test");
+    props.setProperty("s3.credentialMode.0", "scoped-sts");
+    props.setProperty("s3.accessKey.0", "source-key");
+    props.setProperty("s3.secretKey.0", "source-secret");
+    props.setProperty("s3.pathStyleAccess.0", "true");
     StorageCredentialVendor vendor = mock(StorageCredentialVendor.class);
     when(vendor.vendCredential(any(), any()))
         .thenReturn(
@@ -258,6 +264,8 @@ public class FileOperationsTest {
         .containsEntry(S3FileIOProperties.ACCESS_KEY_ID, "AKIA")
         .containsEntry(S3FileIOProperties.SECRET_ACCESS_KEY, "secret")
         .containsEntry(S3FileIOProperties.SESSION_TOKEN, "token")
+        .containsEntry(S3FileIOProperties.ENDPOINT, "https://s3.example.test:9000")
+        .containsEntry(S3FileIOProperties.PATH_STYLE_ACCESS, "true")
         .containsEntry(AwsClientProperties.CLIENT_REGION, "us-west-2")
         .containsEntry(S3FileIOProperties.SESSION_TOKEN_EXPIRES_AT_MS, "12345")
         // This overload builds config for the server's own FileIO, which has no catalog URI to
@@ -286,6 +294,31 @@ public class FileOperationsTest {
         fileOps.getFileIOConfig(NormalizedURL.from("s3://my-bucket/table"));
 
     assertThat(config).doesNotContainKey(S3FileIOProperties.SESSION_TOKEN_EXPIRES_AT_MS);
+  }
+
+  @Test
+  public void testGetFileIOConfigS3OmitsAbsentSessionToken() {
+    Properties props = new Properties();
+    props.setProperty("s3.bucketPath.0", "s3://my-bucket");
+    props.setProperty("s3.region.0", "us-west-2");
+    props.setProperty("s3.awsRoleArn.0", "arn:aws:iam::123456789012:role/test");
+    StorageCredentialVendor vendor = mock(StorageCredentialVendor.class);
+    FileOperations fileOps = new FileOperationsImpl(vendor, new ServerProperties(props));
+
+    for (String token : new String[] {null, ""}) {
+      when(vendor.vendCredential(any(), any()))
+          .thenReturn(
+              new TemporaryCredentials()
+                  .awsTempCredentials(
+                      new AwsCredentials()
+                          .accessKeyId("AKIA")
+                          .secretAccessKey("secret")
+                          .sessionToken(token)));
+      assertThat(fileOps.getFileIOConfig(NormalizedURL.from("s3://my-bucket/table")))
+          .containsEntry(S3FileIOProperties.ACCESS_KEY_ID, "AKIA")
+          .containsEntry(S3FileIOProperties.SECRET_ACCESS_KEY, "secret")
+          .doesNotContainKey(S3FileIOProperties.SESSION_TOKEN);
+    }
   }
 
   @Test
@@ -497,6 +530,12 @@ public class FileOperationsTest {
     props.setProperty("s3.bucketPath.0", "s3://my-bucket");
     props.setProperty("s3.region.0", "us-west-2");
     props.setProperty("s3.awsRoleArn.0", "arn:aws:iam::123456789012:role/test");
+    props.setProperty("s3.endpoint.0", "https://s3.example.test:9000");
+    props.setProperty("s3.stsEndpoint.0", "https://sts.example.test");
+    props.setProperty("s3.credentialMode.0", "scoped-sts");
+    props.setProperty("s3.accessKey.0", "source-key");
+    props.setProperty("s3.secretKey.0", "source-secret");
+    props.setProperty("s3.pathStyleAccess.0", "true");
     props.setProperty("aws.region", "us-east-1");
     StorageCredentialVendor vendor = mock(StorageCredentialVendor.class);
     when(vendor.vendCredential(any(), any()))
@@ -525,6 +564,8 @@ public class FileOperationsTest {
           assertThat(fileIO.properties())
               .doesNotContainKey(HttpClientProperties.APACHE_SOCKET_TIMEOUT_MS)
               .containsEntry(AwsClientProperties.CLIENT_REGION, "us-west-2")
+              .containsEntry(S3FileIOProperties.ENDPOINT, "https://s3.example.test:9000")
+              .containsEntry(S3FileIOProperties.PATH_STYLE_ACCESS, "true")
               .containsEntry(S3FileIOProperties.ACCESS_KEY_ID, "AKIA")
               .containsEntry(S3FileIOProperties.SECRET_ACCESS_KEY, "secret")
               .containsEntry(S3FileIOProperties.SESSION_TOKEN, "token");

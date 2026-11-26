@@ -256,6 +256,17 @@ public class SdkCatalogAccessControlCRUDTest extends SdkAccessControlBaseCRUDTes
     assertThat(catalogWithLoc1Info).isNotNull();
     assertThat(catalogWithLoc1Info.getName()).isEqualTo("catalog_with_location1");
 
+    // S3-compatible locations use the same external-location authorization as local paths.
+    CreateCatalog s3Catalog =
+        new CreateCatalog().name("catalog_with_s3").storageRoot("s3://bucket/managed");
+    assertPermissionDenied(() -> principal1CatalogsApi.createCatalog(s3Catalog));
+    createExternalLocationWithCredential("s3_cred", "s3_el", "s3://bucket/managed");
+    assertPermissionDenied(() -> principal1CatalogsApi.createCatalog(s3Catalog));
+    grantPermissions(
+        PRINCIPAL_1, SecurableType.EXTERNAL_LOCATION, "s3_el", Privileges.CREATE_MANAGED_STORAGE);
+    assertThat(principal1CatalogsApi.createCatalog(s3Catalog).getStorageRoot())
+        .isEqualTo("s3://bucket/managed");
+
     // Create a table, then a catalog under the table. It should fail.
     TablesApi adminTablesApi = new TablesApi(adminApiClient);
     createExternalTable(

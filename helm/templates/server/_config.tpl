@@ -7,6 +7,15 @@
 {{- end -}}
 {{- $_ := set $accounts $config.storageAccountName true -}}
 {{- end -}}
+{{- $buckets := dict -}}
+{{- range $config := .Values.storage.credentials.s3 -}}
+{{- $_ := include "unitycatalog.s3.credentialMode" $config -}}
+{{- $bucket := trimSuffix "/" $config.bucketPath | lower -}}
+{{- if hasKey $buckets $bucket -}}
+{{- fail "Duplicate S3 bucket configuration" -}}
+{{- end -}}
+{{- $_ := set $buckets $bucket true -}}
+{{- end -}}
 
 {{- if .Values.server.config.override -}}
 {{ .Values.server.config.override }}
@@ -30,9 +39,22 @@ storage-root.models={{ .Values.storage.modelStorageRoot }}
 {{- range $index, $config := .Values.storage.credentials.s3 }}
 s3.bucketPath.{{ $index }}={{ $config.bucketPath }}
 s3.region.{{ $index }}={{ $config.region }}
+{{- if $config.awsRoleArn }}
 s3.awsRoleArn.{{ $index }}={{ $config.awsRoleArn }}
+{{- end }}
 s3.accessKey.{{ $index }}=${S3_ACCESS_KEY_{{ $index }}}
 s3.secretKey.{{ $index }}=${S3_SECRET_KEY_{{ $index }}}
+{{- if eq (include "unitycatalog.s3.credentialMode" $config) "scoped-sts" }}
+s3.credentialMode.{{ $index }}=scoped-sts
+s3.endpoint.{{ $index }}={{ $config.endpoint }}
+s3.stsEndpoint.{{ $index }}={{ $config.stsEndpoint }}
+{{- if hasKey $config "pathStyleAccess" }}
+s3.pathStyleAccess.{{ $index }}={{ $config.pathStyleAccess }}
+{{- end }}
+{{- if hasKey $config "sessionTokenSecretKey" }}
+s3.sessionToken.{{ $index }}=${S3_SESSION_TOKEN_{{ $index }}}
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{- range $index, $config := .Values.storage.credentials.adls }}

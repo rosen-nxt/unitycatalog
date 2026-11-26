@@ -127,6 +127,13 @@ spec:
                 secretKeyRef:
                   name: {{ $config.credentialsSecretName | quote }}
                   key: secretKey
+            {{- if hasKey $config "sessionTokenSecretKey" }}
+            - name: S3_SESSION_TOKEN_{{ $index }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $config.credentialsSecretName | quote }}
+                  key: {{ $config.sessionTokenSecretKey | quote }}
+            {{- end }}
           {{- end }}
           {{- range $index, $config := .Values.storage.credentials.adls }}
           {{- if eq (include "unitycatalog.adls.authMode" $config) "client-secret" }}

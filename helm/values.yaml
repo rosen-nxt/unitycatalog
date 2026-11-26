@@ -25,6 +25,22 @@ storage:
     # - `accessKey`: AWS access key
     # - `secretKey`: AWS secret key
     #
+    # For an S3-compatible scoped STS issuer:
+    # ```yaml
+    # - bucketPath: s3://my-compatible-bucket
+    #   region: us-east-1
+    #   credentialMode: scoped-sts
+    #   endpoint: https://s3.example.test
+    #   stsEndpoint: https://sts.example.test
+    #   pathStyleAccess: true
+    #   credentialsSecretName: source-credentials
+    #   # Optional: a key in the same Secret holding a source session token.
+    #   # sessionTokenSecretKey: sessionToken
+    # ```
+    # Both endpoints are required in scoped-sts mode. The server uses these source
+    # keys only to request scoped, expiring credentials; it does not vend them.
+    # Production requires backend scope/expiry verification and security review.
+    #
     s3:
 
     # -- (array) ADLS credentials for accessing the storage

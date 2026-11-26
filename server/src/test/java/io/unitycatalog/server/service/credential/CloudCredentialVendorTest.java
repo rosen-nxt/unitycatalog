@@ -28,6 +28,8 @@ import io.unitycatalog.server.service.credential.gcp.StaticTestingCredentialGene
 import io.unitycatalog.server.service.credential.gcp.TestingCredentialGenerator;
 import io.unitycatalog.server.utils.NormalizedURL;
 import io.unitycatalog.server.utils.ServerProperties;
+import java.net.URI;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -40,6 +42,9 @@ import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
+import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.StsClientBuilder;
 import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
@@ -101,20 +106,11 @@ public class CloudCredentialVendorTest {
                     .build()));
     AwsCredentialVendor awsCredentialVendor = new AwsCredentialVendor(serverProperties);
     credentialsOperations = new CloudCredentialVendor(awsCredentialVendor, null, null);
-    TemporaryCredentials s3TemporaryCredentials =
-        vendCredential("s3://storageBase/abc", Set.of(CredentialContext.Privilege.SELECT));
-    assertThat(s3TemporaryCredentials.getAwsTempCredentials())
-        .isEqualTo(
-            new AwsCredentials()
-                .accessKeyId(ACCESS_KEY)
-                .secretAccessKey(SECRET_KEY)
-                .sessionToken(SESSION_TOKEN));
-    // The vended url is the normalized path, not the raw request: a trailing slash is stripped.
-    // This fails if the vendor ever echoes the caller-supplied string verbatim.
-    assertThat(
-            vendCredential("s3://storageBase/abc/", Set.of(CredentialContext.Privilege.SELECT))
-                .getUrl())
-        .isEqualTo("s3://storageBase/abc");
+    assertThatThrownBy(
+            () ->
+                vendCredential("s3://storageBase/abc", Set.of(CredentialContext.Privilege.SELECT)))
+        .isInstanceOf(BaseException.class)
+        .hasMessageContaining("Static S3 credential vending is disabled");
 
     // Test when sts client is called
     when(serverProperties.getS3Configurations())
@@ -320,6 +316,161 @@ public class CloudCredentialVendorTest {
       assertThat(capturedRequest.roleArn()).isEqualTo(CREDENTIAL_ROLE_ARN);
       assertThat(capturedRequest.externalId()).isEqualTo(expectedExternalId);
     }
+  }
+
+  @Test
+  public void testScopedStsUsesBucketEndpointAndExternalLocationRole() {
+    String role = "arn:aws:iam::123456789012:role/storage";
+    CredentialDAO dao =
+        CredentialDAO.from(
+            new CreateCredentialRequest()
+                .name("storage")
+                .purpose(CredentialPurpose.STORAGE)
+                .awsIamRole(new AwsIamRoleRequest().roleArn(role)),
+            "test-user");
+    reset(externalLocationUtils);
+    doReturn(Optional.of(dao))
+        .when(externalLocationUtils)
+        .getExternalLocationCredentialDaoForPath(any());
+    when(serverProperties.getS3Configurations())
+        .thenReturn(
+            Map.of(
+                NormalizedURL.from("s3://my-bucket"),
+                S3StorageConfig.builder()
+                    .credentialMode("scoped-sts")
+                    .stsEndpoint("https://sts.example.test")
+                    .region("us-east-1")
+                    .accessKey("source-key")
+                    .secretKey("source-secret")
+                    .sessionToken("source-token")
+                    .build()));
+    StsClient client = Mockito.mock(StsClient.class);
+    StsClientBuilder builder = Mockito.mock(StsClientBuilder.class);
+    when(builder.endpointOverride(any())).thenReturn(builder);
+    when(builder.region(any())).thenReturn(builder);
+    when(builder.credentialsProvider(any())).thenReturn(builder);
+    when(builder.build()).thenReturn(client);
+    when(client.assumeRole(any(AssumeRoleRequest.class)))
+        .thenReturn(
+            AssumeRoleResponse.builder()
+                .credentials(
+                    Credentials.builder()
+                        .accessKeyId("vended-key")
+                        .secretAccessKey("vended-secret")
+                        .sessionToken("vended-token")
+                        .expiration(Instant.now().plusSeconds(3600))
+                        .build())
+                .build());
+    AwsCredentialVendor vendor = new AwsCredentialVendor(serverProperties, () -> builder);
+    credentialsOperations = new CloudCredentialVendor(vendor, null, null);
+    TemporaryCredentials credentials =
+        vendCredential("s3://my-bucket/table", Set.of(CredentialContext.Privilege.SELECT));
+    assertThat(credentials.getAwsTempCredentials().getAccessKeyId()).isEqualTo("vended-key");
+    assertThat(credentials.getExpirationTime()).isNotNull();
+    verify(builder).endpointOverride(URI.create("https://sts.example.test"));
+    ArgumentCaptor<AwsCredentialsProvider> provider =
+        ArgumentCaptor.forClass(AwsCredentialsProvider.class);
+    verify(builder).credentialsProvider(provider.capture());
+    assertThat(provider.getValue().resolveCredentials()).isInstanceOf(AwsSessionCredentials.class);
+    ArgumentCaptor<AssumeRoleRequest> request = ArgumentCaptor.forClass(AssumeRoleRequest.class);
+    verify(client).assumeRole(request.capture());
+    assertThat(request.getValue().roleArn()).isEqualTo(role);
+    assertThat(request.getValue().externalId())
+        .isEqualTo(dao.getAwsIamRoleResponse().getExternalId());
+    assertThat(request.getValue().policy()).contains("my-bucket/table");
+    assertThat(request.getValue().durationSeconds()).isEqualTo(3600);
+  }
+
+  @Test
+  public void testScopedStsRejectsExpiredOrTokenlessResponses() {
+    when(serverProperties.getS3Configurations())
+        .thenReturn(
+            Map.of(
+                NormalizedURL.from("s3://my-bucket"),
+                S3StorageConfig.builder()
+                    .credentialMode("scoped-sts")
+                    .stsEndpoint("https://sts.example.test")
+                    .region("us-east-1")
+                    .awsRoleArn("arn:aws:iam::123456789012:role/storage")
+                    .accessKey("source-key")
+                    .secretKey("source-secret")
+                    .build()));
+    StsClient client = Mockito.mock(StsClient.class);
+    StsClientBuilder builder = Mockito.mock(StsClientBuilder.class);
+    when(builder.endpointOverride(any())).thenReturn(builder);
+    when(builder.region(any())).thenReturn(builder);
+    when(builder.credentialsProvider(any())).thenReturn(builder);
+    when(builder.build()).thenReturn(client);
+    AwsCredentialVendor vendor = new AwsCredentialVendor(serverProperties, () -> builder);
+    credentialsOperations = new CloudCredentialVendor(vendor, null, null);
+    for (Credentials invalid :
+        new Credentials[] {
+          Credentials.builder()
+              .accessKeyId("key")
+              .secretAccessKey("secret")
+              .sessionToken("token")
+              .build(),
+          Credentials.builder()
+              .accessKeyId("key")
+              .secretAccessKey("secret")
+              .sessionToken("token")
+              .expiration(Instant.now().minusSeconds(1))
+              .build(),
+          Credentials.builder()
+              .accessKeyId("key")
+              .secretAccessKey("secret")
+              .expiration(Instant.now().plusSeconds(3600))
+              .build(),
+          Credentials.builder()
+              .accessKeyId("key")
+              .secretAccessKey("secret")
+              .sessionToken("token")
+              .expiration(Instant.now().plusSeconds(7200))
+              .build()
+        }) {
+      when(client.assumeRole(any(AssumeRoleRequest.class)))
+          .thenReturn(AssumeRoleResponse.builder().credentials(invalid).build());
+      assertThatThrownBy(
+              () ->
+                  vendCredential(
+                      "s3://my-bucket/table", Set.of(CredentialContext.Privilege.SELECT)))
+          .isInstanceOf(BaseException.class)
+          .hasMessageContaining("did not return valid expiring credentials");
+    }
+    ArgumentCaptor<AwsCredentialsProvider> provider =
+        ArgumentCaptor.forClass(AwsCredentialsProvider.class);
+    verify(builder).credentialsProvider(provider.capture());
+    assertThat(provider.getValue().resolveCredentials()).isInstanceOf(AwsBasicCredentials.class);
+  }
+
+  @Test
+  public void testScopedStsWithoutStorageRoleDoesNotCallSts() {
+    when(serverProperties.getS3Configurations())
+        .thenReturn(
+            Map.of(
+                NormalizedURL.from("s3://my-bucket"),
+                S3StorageConfig.builder()
+                    .credentialMode("scoped-sts")
+                    .stsEndpoint("https://sts.example.test")
+                    .region("us-east-1")
+                    .accessKey("source-key")
+                    .secretKey("source-secret")
+                    .build()));
+    StsClient client = Mockito.mock(StsClient.class);
+    StsClientBuilder builder = Mockito.mock(StsClientBuilder.class);
+    when(builder.endpointOverride(any())).thenReturn(builder);
+    when(builder.region(any())).thenReturn(builder);
+    when(builder.credentialsProvider(any())).thenReturn(builder);
+    when(builder.build()).thenReturn(client);
+    credentialsOperations =
+        new CloudCredentialVendor(
+            new AwsCredentialVendor(serverProperties, () -> builder), null, null);
+    assertThatThrownBy(
+            () ->
+                vendCredential("s3://my-bucket/table", Set.of(CredentialContext.Privilege.SELECT)))
+        .isInstanceOf(BaseException.class)
+        .hasMessageContaining("S3 storage role is required");
+    verify(client, Mockito.never()).assumeRole(any(AssumeRoleRequest.class));
   }
 
   @Test

@@ -13,6 +13,104 @@ import org.junit.jupiter.api.Test;
 
 public class ServerPropertiesTest {
 
+  @Test
+  public void testS3EndpointValidationAndSecretRedaction() {
+    Properties props = new Properties();
+    props.setProperty("s3.bucketPath.0", "s3://bucket");
+    props.setProperty("s3.region.0", "us-east-1");
+    props.setProperty("s3.awsRoleArn.0", "arn:aws:iam::123456789012:role/example");
+    props.setProperty("s3.accessKey.0", "access-value");
+    props.setProperty("s3.secretKey.0", "secret-value");
+    props.setProperty("s3.sessionToken.0", "token-value");
+    props.setProperty("s3.endpoint.0", "https://storage.example.test:9000");
+    props.setProperty("s3.stsEndpoint.0", "https://sts.example.test:9000");
+    props.setProperty("s3.credentialMode.0", "scoped-sts");
+    props.setProperty("s3.pathStyleAccess.0", "false");
+    var config = new ServerProperties(props).getS3Configurations().values().iterator().next();
+    assertThat(config.getEndpoint()).isEqualTo("https://storage.example.test:9000");
+    assertThat(config.getPathStyleAccess()).isFalse();
+    assertThat(config.toString()).doesNotContain("access-value", "secret-value", "token-value");
+
+    for (String endpoint :
+        new String[] {
+          "ftp://example.test", "http://secret@example.test", "https://", "http://host/?x=secret"
+        }) {
+      props.setProperty("s3.endpoint.0", endpoint);
+      assertThatThrownBy(() -> new ServerProperties(props).getS3Configurations())
+          .isInstanceOf(BaseException.class)
+          .hasMessage("Invalid S3 endpoint URL.");
+    }
+    props.setProperty("s3.endpoint.0", "https://storage.example.test");
+    props.setProperty("s3.pathStyleAccess.0", "yes");
+    assertThatThrownBy(() -> new ServerProperties(props).getS3Configurations())
+        .isInstanceOf(BaseException.class)
+        .hasMessage("Invalid S3 pathStyleAccess.");
+
+    Properties incomplete = new Properties();
+    incomplete.setProperty("s3.endpoint.0", "https://storage.example.test");
+    assertThatThrownBy(() -> new ServerProperties(incomplete).getS3Configurations())
+        .isInstanceOf(BaseException.class)
+        .hasMessage("S3 endpoint requires scoped-sts credential mode.");
+  }
+
+  @Test
+  public void testScopedStsConfigurationRequiresExplicitIssuerAndSourceKeys() {
+    Properties props = new Properties();
+    props.setProperty("s3.bucketPath.0", "s3://bucket");
+    props.setProperty("s3.region.0", "us-east-1");
+    props.setProperty("s3.endpoint.0", "https://s3.example.test");
+    props.setProperty("s3.stsEndpoint.0", "https://sts.example.test");
+    props.setProperty("s3.credentialMode.0", "scoped-sts");
+    props.setProperty("s3.accessKey.0", "source-key");
+    props.setProperty("s3.secretKey.0", "source-secret");
+    var config = new ServerProperties(props).getS3Configurations().values().iterator().next();
+    assertThat(config.getStsEndpoint()).isEqualTo("https://sts.example.test");
+    assertThat(config.getCredentialMode()).isEqualTo("scoped-sts");
+    assertThat(config.getSessionToken()).isNull();
+
+    for (String required :
+        new String[] {
+          "s3.bucketPath.0",
+          "s3.region.0",
+          "s3.endpoint.0",
+          "s3.stsEndpoint.0",
+          "s3.accessKey.0",
+          "s3.secretKey.0"
+        }) {
+      Properties missing = new Properties();
+      missing.putAll(props);
+      missing.remove(required);
+      assertThatThrownBy(() -> new ServerProperties(missing).getS3Configurations())
+          .isInstanceOf(BaseException.class);
+    }
+    props.setProperty("s3.credentialMode.0", "static");
+    assertThatThrownBy(() -> new ServerProperties(props).getS3Configurations())
+        .isInstanceOf(BaseException.class)
+        .hasMessage("Invalid scoped STS configuration for S3.");
+
+    props.setProperty("s3.credentialMode.0", "scoped-sts");
+    props.setProperty("s3.bucketPath.0", "s3://bucket/prefix");
+    assertThatThrownBy(() -> new ServerProperties(props).getS3Configurations())
+        .isInstanceOf(BaseException.class)
+        .hasMessage("Scoped STS requires an S3 bucket root.");
+
+    Properties gap = new Properties();
+    gap.setProperty("s3.credentialMode.1", "scoped-sts");
+    assertThatThrownBy(() -> new ServerProperties(gap).getS3Configurations())
+        .isInstanceOf(BaseException.class)
+        .hasMessage("S3 configuration indices must be contiguous from zero.");
+
+    props.setProperty("s3.bucketPath.0", "s3://bucket");
+    Properties duplicate = new Properties();
+    duplicate.putAll(props);
+    for (String key : props.stringPropertyNames()) {
+      duplicate.setProperty(key.substring(0, key.length() - 1) + "1", props.getProperty(key));
+    }
+    assertThatThrownBy(() -> new ServerProperties(duplicate).getS3Configurations())
+        .isInstanceOf(BaseException.class)
+        .hasMessage("Duplicate S3 bucket configuration.");
+  }
+
   private void testValidProperty(Property property, String value) {
     Properties props = new Properties();
     props.setProperty(property.getKey(), value);

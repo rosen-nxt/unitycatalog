@@ -294,3 +294,196 @@ test("invalid and ambiguous ADLS values fail chart rendering safely", () => {
     expect(result.stderr.toString()).not.toContain("sensitive-value");
   }
 });
+
+test("scoped STS renders endpoints and optional credentials only as Secret references", () => {
+  const documents = render({
+    storage: {
+      credentials: {
+        s3: [
+          {
+            bucketPath: "s3://aws-bucket",
+            region: "us-east-1",
+            credentialMode: "aws-sts",
+            awsRoleArn: "arn:aws:iam::123456789012:role/data",
+            credentialsSecretName: "aws-secret",
+          },
+          {
+            bucketPath: "s3://compatible-bucket/",
+            region: "us-east-1",
+            credentialMode: "scoped-sts",
+            endpoint: "https://s3.example.test:9000",
+            stsEndpoint: "https://sts.example.test:9001",
+            pathStyleAccess: true,
+            credentialsSecretName: "compatible-secret",
+            sessionTokenSecretKey: "token",
+          },
+          {
+            bucketPath: "s3://second-bucket",
+            region: "us-east-1",
+            credentialMode: "scoped-sts",
+            endpoint: "https://s3.example.test",
+            stsEndpoint: "https://sts.example.test",
+            pathStyleAccess: false,
+            awsRoleArn: "arn:aws:iam::123456789012:role/storage",
+            credentialsSecretName: "second-secret",
+          },
+        ],
+      },
+    },
+  });
+  const config = documents.find((doc) => doc.kind === "ConfigMap").data[
+    "server.properties.template"
+  ];
+  expect(config).toContain(
+    "s3.awsRoleArn.0=arn:aws:iam::123456789012:role/data",
+  );
+  expect(config).not.toContain("s3.credentialMode.0=");
+  expect(config).toContain("s3.credentialMode.1=scoped-sts");
+  expect(config).toContain("s3.endpoint.1=https://s3.example.test:9000");
+  expect(config).toContain("s3.stsEndpoint.1=https://sts.example.test:9001");
+  expect(config).toContain("s3.pathStyleAccess.1=true");
+  expect(config).toContain("s3.pathStyleAccess.2=false");
+  expect(config).not.toContain("s3.awsRoleArn.1=");
+  expect(config).toContain(
+    "s3.awsRoleArn.2=arn:aws:iam::123456789012:role/storage",
+  );
+  expect(config).toContain("s3.sessionToken.1=${S3_SESSION_TOKEN_1}");
+  expect(config).not.toContain("s3.sessionToken.2=");
+
+  const env = server(documents).spec.template.spec.initContainers[0].env;
+  for (const [index, secret] of [
+    [0, "aws-secret"],
+    [1, "compatible-secret"],
+    [2, "second-secret"],
+  ]) {
+    for (const [name, key] of [
+      ["ACCESS_KEY", "accessKey"],
+      ["SECRET_KEY", "secretKey"],
+    ]) {
+      expect(
+        env.find((entry: any) => entry.name === `S3_${name}_${index}`).valueFrom
+          .secretKeyRef,
+      ).toEqual({ name: secret, key });
+    }
+  }
+  expect(
+    env.find((entry: any) => entry.name === "S3_SESSION_TOKEN_1").valueFrom
+      .secretKeyRef,
+  ).toEqual({ name: "compatible-secret", key: "token" });
+  expect(
+    env.find((entry: any) => entry.name === "S3_SESSION_TOKEN_2"),
+  ).toBeUndefined();
+});
+
+test("omitted S3 mode keeps the legacy AWS role configuration", () => {
+  const documents = render({
+    storage: {
+      credentials: {
+        s3: [
+          {
+            bucketPath: "s3://aws-bucket",
+            region: "us-east-1",
+            awsRoleArn: "arn:aws:iam::123456789012:role/data",
+            credentialsSecretName: "aws-secret",
+          },
+        ],
+      },
+    },
+  });
+  const config = documents.find((doc) => doc.kind === "ConfigMap").data[
+    "server.properties.template"
+  ];
+  expect(config).toContain("s3.awsRoleArn.0=arn:aws:iam::123456789012:role/data");
+  expect(config).not.toContain("s3.credentialMode.0=");
+  expect(config).not.toContain("s3.stsEndpoint.0=");
+});
+
+test("invalid S3 modes, endpoints and inline secrets fail rendering without leaking values", () => {
+  const scoped = {
+    bucketPath: "s3://bucket",
+    region: "us-east-1",
+    credentialMode: "scoped-sts",
+    endpoint: "https://s3.example.test",
+    stsEndpoint: "https://sts.example.test",
+    credentialsSecretName: "source-secret",
+  };
+  const cases: [Record<string, unknown>[], string][] = [
+    [
+      [{ ...scoped, bucketPath: "s3://bucket/prefix" }],
+      "bucketPath must be a bucket root",
+    ],
+    [[{ ...scoped, credentialMode: "static" }], "Invalid S3 credentialMode"],
+    [
+      [{ ...scoped, endpoint: "http://sensitive-value@example.test" }],
+      "Invalid S3 endpoint",
+    ],
+    [
+      [{ ...scoped, stsEndpoint: "https://example.test/?sensitive-value" }],
+      "Invalid S3 stsEndpoint",
+    ],
+    [
+      [{ ...scoped, endpoint: "https://example.test:99999" }],
+      "Invalid S3 endpoint port",
+    ],
+    [
+      [{ ...scoped, endpoint: "https://example.test/$S3_SECRET_KEY_0" }],
+      "Invalid S3 endpoint",
+    ],
+    [[{ ...scoped, endpoint: "https://..." }], "Invalid S3 endpoint"],
+    [[{ ...scoped, endpoint: "https://example.test/%gh" }], "Invalid S3 endpoint"],
+    [[{ ...scoped, stsEndpoint: "" }], "stsEndpoint is required"],
+    [
+      [{ ...scoped, region: "us-east-1\nsensitive-value" }],
+      "Invalid S3 region",
+    ],
+    [[{ ...scoped, pathStyleAccess: "true" }], "must be a boolean"],
+    [
+      [{ ...scoped, sessionTokenSecretKey: "" }],
+      "sessionTokenSecretKey cannot be empty",
+    ],
+    [
+      [{ ...scoped, sessionTokenSecretKey: "not/a/key" }],
+      "Invalid S3 sessionTokenSecretKey",
+    ],
+    [[{ ...scoped, credentialsSecretName: "" }], "credentialsSecretName is required"],
+    [[scoped, { ...scoped, bucketPath: "s3://bucket/" }], "Duplicate S3 bucket"],
+    [[scoped, { ...scoped, bucketPath: "s3://BUCKET" }], "Duplicate S3 bucket"],
+    [
+      [{ bucketPath: "s3://bucket", region: "us-east-1", credentialsSecretName: "x" }],
+      "requires awsRoleArn",
+    ],
+    [
+      [{ ...scoped, credentialMode: "aws-sts", awsRoleArn: "role" }],
+      "require scoped-sts",
+    ],
+  ];
+  for (const key of [
+    "accessKey",
+    "secretKey",
+    "sessionToken",
+    "credentialGenerator",
+  ]) {
+    cases.push([
+      [{ ...scoped, [key]: "sensitive-value" }],
+      "must use a Secret reference",
+    ]);
+  }
+  for (const [s3, message] of cases) {
+    const result = Bun.spawnSync(
+      [
+        "helm",
+        "template",
+        "test",
+        chart,
+        "--set",
+        "server.jwtKeypairSecret.create=false",
+        "-f",
+        "-",
+      ],
+      { stdin: Buffer.from(JSON.stringify({ storage: { credentials: { s3 } } })) },
+    );
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr.toString()).toContain(message);
+    expect(result.stderr.toString()).not.toContain("sensitive-value");
+  }
+});
